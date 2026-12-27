@@ -89,6 +89,10 @@ pip install -r requirements.txt
 switched with RU | EN to the right of the timer, and the choice is remembered; until you make one, it is Russian on a Russian Windows
 and English on any other. If the window runs into an error, it shows a message and writes the traceback to `data\_state\gui_error.txt`.
 
+Under the timer the window shows the total recorded time: every minute for which there are Binance futures order books, counted once. To
+include recordings from another folder or PC, run `python recorded_time.py import D:\old\data --label "Old PC"`. The data stays where it
+is, only the covered minutes are added to `data\_state\recorded_history.json`.
+
 **From a console:**
 
 ```bat
@@ -154,7 +158,8 @@ data\
   bybit_futures\     liquidations\…  instruments\…
   okx_futures\       liquidations\…  instruments\…
   events\…                                                   journal: starts, disconnects, gaps, clock checks
-  _state\                                                    lock, status.json, stop file, crash reports, language of the window
+  _state\                                                    lock, status.json, stop file, crash reports, language of the window,
+                                                             covered time of earlier recordings
   FORMAT.md                                                  copy of the format description
 ```
 
@@ -181,6 +186,7 @@ recorder\
 reader.py           loads the files and rebuilds order books; does not depend on the recorder
 gui.pyw             the window (tkinter)
 gui_i18n.py         its texts in English and Russian
+recorded_time.py    the total recorded time shown in the window
 run.bat             opens the window without a console
 tests\              tests and the simulated exchange they run against
 ```

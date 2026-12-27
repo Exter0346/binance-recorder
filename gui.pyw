@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from gui_i18n import LANGUAGES, Translator, default_language
+from recorded_time import CACHE, HISTORY, Interval, Recording, earlier, minute_at, minutes, union
 from recorder.config import BYBIT, DATA_DIR, FUTURES, GB, OKX, PAIRS_DEFAULT, PAIRS_FILE, PAIRS_MAX, ROOT, SPOT, STOP_FREE_GB, WARN_FREE_GB
 
 STATE = DATA_DIR / "_state"
@@ -27,6 +28,7 @@ SETTINGS = STATE / "gui.json"
 SILENT_S = 30                               # no news from the recorder for this long: say so
 HUNG_S = 60                                 # the same while it is stopping: offer to terminate it
 STOP_ANSWER_S = 30                          # it normally reacts to Stop within two seconds
+COUNT_S = 60                                # how often the total recorded time is counted again
 
 BG, PANEL, LINE, TEXT, SOFT = "#15181d", "#1d2128", "#2c323b", "#e9ebee", "#8f97a3"
 LIVE, RED, AMBER = "#45c2a0", "#e36b6b", "#d9a441"
@@ -157,6 +159,20 @@ class Watcher(threading.Thread):
             ctypes.windll.user32.PostMessageW(ctypes.c_void_p(self.window), 0, 0, 0)
 
 
+class Counter(threading.Thread):
+    """Counts the total recorded time. The first look at a large data folder takes a while, so it has a thread of its own."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.covered: list[Interval] | None = None      # None: not counted yet
+
+    def run(self) -> None:
+        recording = Recording(DATA_DIR, CACHE)
+        while True:
+            self.covered = union(recording.scan() + earlier(HISTORY))
+            time.sleep(COUNT_S)
+
+
 # ---------------------------------------------------------------------------------------------------- appearance
 def dark_title(window: tk.Misc) -> None:
     """A dark title bar; where Windows cannot do that, the usual one stays."""
@@ -247,6 +263,7 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.tr = Translator(saved_language())
         self.watcher = Watcher(root.winfo_id())
+        self.counter = Counter()
         self.count = tk.StringVar(value=str((self.watcher.status or {}).get("count", PAIRS_DEFAULT)))
         self.process: subprocess.Popen | None = None        # started by this window, until it reports in status.json
         self.launched = 0.0                 # when that was, Unix seconds
@@ -264,6 +281,7 @@ class App:
         dark_title(root)
         show(root)
         self.watcher.start()
+        self.counter.start()
         root.bind("<Map>", lambda e: e.widget is root and self.refresh())
 
     # ---------------------------------------------------------------- drawing
@@ -318,6 +336,8 @@ class App:
         line.pack(fill="x", pady=(px(8), 0))
         self.dot = tk.Label(line, bg=BG, bd=0)
         self.dot.pack(side="left", padx=(0, px(8)))
+        self.total = self.label(line, 12, fg=SOFT)
+        self.total.pack(side="right")
         self.title = self.label(line, 15, True, anchor="w")
         self.title.pack(side="left", fill="x", expand=True)
         hint = tk.Frame(box, bg=BG)
@@ -586,6 +606,7 @@ class App:
             self.put(dot, image=self.image(8, 8, color, color, 4, PANEL))
             self.put(note, text=tr.message(x) if x else "—")
         self.put(self.timer, text=tr("timer", seconds=st["elapsed_s"] + min(w.silent(), SILENT_S)) if live else "")
+        self.put(self.total, text=self.total_text(st["seq"] if live and st["pairs_live"] else None))
         self.put(self.clock, text=clock)
         self.put(self.breaks, text=breaks)
         self.put(self.last, text=last)
@@ -595,6 +616,16 @@ class App:
             self.warning.pack(fill="x", pady=(0, self.px(16)), before=self.tools)
         elif not warnings and self.warning.winfo_manager():
             self.warning.pack_forget()
+
+    def total_text(self, now: int | None) -> str:
+        """now: the clock of the recorder while data is coming in."""
+        covered, tr = self.counter.covered, self.tr
+        if covered is None:
+            return tr("total_counting")
+        if now:                                     # the current minute is not on disk yet
+            covered = union([*covered, minute_at(now)])
+        n = minutes(covered)
+        return tr("total_days" if n >= 1440 else "total", hours=n // 60, days=n / 1440)
 
     # ---------------------------------------------------------------- actions
     def on_button(self) -> None:

@@ -47,6 +47,10 @@ a run may end within seconds of its start.
 | `crash_<UTC time>.txt` | recorder | tracebacks of earlier runs, the latest five |
 | `gui.json` | the bundled window | the language chosen in it: `{"language": "en"}` or `"ru"` |
 | `gui_error.txt` | the bundled window | tracebacks of unexpected errors of the window itself, appended |
+| `recorded_history.json` | `recorded_time.py import` | the time covered by earlier recordings kept elsewhere, see "Total recorded time" below |
+| `recorded_time.json` | the bundled window | cache: the time covered by every finished hour of this folder. Can be deleted, the window builds it again |
+
+The recorder neither reads nor deletes the files of the window.
 
 **Is it running?** Open `lock` for reading and read one byte. `PermissionError` means that it is running; if the byte can be read or the
 file does not exist, it is not. Check this *before* reading `status.json`: if the process is gone by then, the status on disk is final.
@@ -69,6 +73,21 @@ process that failed before taking the lock (a missing library) leaves an older `
 
 **Killing a hung process.** Windows reuses process ids. Before killing `pid`, check that the creation time of that process equals `started`
 (`psutil.Process(pid).create_time()`) and that its command line contains the arguments `-m` and `recorder`.
+
+**Total recorded time.** The window shows how many minutes are covered by order books of Binance futures: in this folder, in
+`recorded_history.json`, and the current minute while data is coming in. A minute found in several places counts once. The files in
+`depth` are counted by name, one minute each; version 1 files of up to 15 minutes (no microseconds in the name) by the arrival times in
+their footers. A minute counts as soon as it has a file, whether or not every pair is complete in it. `recorded_history.json` may also be
+written by hand or by another program; if it is missing or damaged, there are no earlier recordings:
+
+```json
+{"format": 1, "entries": [
+  {"label": "Old PC", "note": "spring", "covered": [[1767225600000, 1767229200000], [1767232800000, 1767232860000]]}
+]}
+```
+
+`covered` is a list of intervals `[start, end)` in Unix milliseconds, UTC. They may overlap each other, other entries and this folder. The
+window reads the file again once a minute.
 
 ## 3. `status.json`
 

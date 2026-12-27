@@ -73,7 +73,10 @@ def test_long_list_is_cut_short(language, more, text):
 
 
 # ---------------------------------------------------------------------------------------------------- words and numbers
+HOURS_RU = "1 час, 2 часа, 5 часов, 11 часов, 12 часов, 21 час, 22 часа, 25 часов, 101 час, 111 часов"
+HOURS_EN = "1 hour, 2 hours, 5 hours, 11 hours, 12 hours, 21 hours, 22 hours, 25 hours, 101 hours, 111 hours"
 FORMS = {
+    ("ru", "total"): HOURS_RU, ("ru", "total_days"): HOURS_RU, ("en", "total"): HOURS_EN, ("en", "total_days"): HOURS_EN,
     ("ru", "free_days"): "1 день, 2 дня, 5 дней, 11 дней, 12 дней, 21 день, 22 дня, 25 дней, 101 день, 111 дней",
     ("ru", "PAIRS_LIVE"): "1 пара, 2 пары, 5 пар, 11 пар, 12 пар, 21 пара, 22 пары, 25 пар, 101 пара, 111 пар",
     ("ru", "some_pairs_hint"): "1 пары, 2 пар, 5 пар, 11 пар, 12 пар, 21 пары, 22 пар, 25 пар, 101 пары, 111 пар",  # genitive
@@ -87,7 +90,7 @@ def test_word_agrees_with_its_number(language, key):
     tr = Translator(language)
     for expected in FORMS[language, key].split(", "):
         n = int(expected.split()[0])
-        text = tr(key, days=n, total=n, live=n, missing=1)
+        text = tr(key, days=n, hours=n, total=n, live=n, missing=1)
         assert re.search(rf"\b{expected}\b", text), text
 
 
@@ -101,6 +104,7 @@ def test_every_word_that_depends_on_a_number_is_checked_above():
     ("number", {"n": 1_234_567}, "1 234 567", "1,234,567"),
     ("LIQUIDATIONS", {"count": 5758}, "ликвидаций: 5 758", "liquidations: 5,758"),
     ("free_days", {"days": 1200}, "хватит на 1 200 дней", "enough for 1,200 days"),
+    ("total_days", {"hours": 1201, "days": 50.04}, "Всего записано: 1 201 час (50,0 дня)", "Total recorded: 1,201 hours (50.0 days)"),
     ("clock_fast", {"seconds": 7.34}, "Часы ПК спешат на 7,3 с, на запись не влияет", "PC clock is 7.3 s fast, recording is not affected"),
     ("size", {"bytes": 0}, "0 МБ", "0 MB"),
     ("size", {"bytes": 700 * MB}, "700 МБ", "700 MB"),
