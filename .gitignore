@@ -1,0 +1,17 @@
+# Recorded data, status and lock files
+/data/
+
+# User configuration: the recorder writes a default list at the first start if there is none
+/pairs.txt
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Editors
+.idea/
+.vscode/
