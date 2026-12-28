@@ -72,7 +72,8 @@ flowchart LR
 ```
 
 The recorder has no user interface. The window starts it as a detached process and talks to it only through files, so closing the window
-does not stop the recording, and any other program can control it the same way. The contract is in [docs/STATUS.md](docs/STATUS.md).
+does not stop the recording, and any other program can control it the same way. Between the two stands a small supervisor process that starts
+the recorder again if it dies. The contract is in [docs/STATUS.md](docs/STATUS.md).
 
 ## Quick start
 
@@ -89,6 +90,10 @@ pip install -r requirements.txt
 switched with RU | EN to the right of the timer, and the choice is remembered; until you make one, it is Russian on a Russian Windows
 and English on any other. If the window runs into an error, it shows a message and writes the traceback to `data\_state\gui_error.txt`.
 
+Recording goes on until you press Stop: if the recorder crashes or is killed, it is started again within seconds, and the journal gets a
+`RESTART` event. To have it go on after a reboot or a power cut as well, tick "Resume after reboot": Windows then runs `resume.pyw` when you
+log on. If you had stopped the recording yourself, it does nothing.
+
 Under the timer the window shows the total recorded time: every minute for which there are Binance futures order books, counted once. To
 include recordings from another folder or PC, run `python recorded_time.py import D:\old\data --label "Old PC"`. The data stays where it
 is, only the covered minutes are added to `data\_state\recorded_history.json`.
@@ -98,9 +103,11 @@ is, only the covered minutes are added to `data\_state\recorded_history.json`.
 ```bat
 python -m recorder 20
 python -m recorder 80 --data-dir D:\market-data
+python -m recorder 80 --supervise
 ```
 
-The number is how many pairs to record, 1 to 150 (80 if omitted). Ctrl+C stops the recorder cleanly.
+The number is how many pairs to record, 1 to 150 (80 if omitted). Ctrl+C stops the recorder cleanly. With `--supervise` it is started again
+if it dies, as it is from the window.
 
 The pairs are the first ones listed in `pairs.txt`. The file is created at the first start with a default list; edit it and
 restart the recording. After a start it takes 2–3 minutes until 80 futures books have their first snapshot; spot begins after that.
@@ -158,8 +165,8 @@ data\
   bybit_futures\     liquidations\…  instruments\…
   okx_futures\       liquidations\…  instruments\…
   events\…                                                   journal: starts, disconnects, gaps, clock checks
-  _state\                                                    lock, status.json, stop file, crash reports, language of the window,
-                                                             covered time of earlier recordings
+  _state\                                                    locks, status.json, stop file, crash reports, what to resume after a
+                                                             reboot, language of the window, covered time of earlier recordings
   FORMAT.md                                                  copy of the format description
 ```
 
@@ -168,6 +175,7 @@ data\
 ```
 recorder\
   cli.py            command line, single-instance lock, crash reports
+  supervisor.py     starts the recorder again if it dies, resumes it after a reboot
   engine.py         buffers between network and disk, clock synchronisation, status file, orderly stop
   connection.py     websocket connections and their replacement
   net.py            recording clock, REST requests
@@ -186,6 +194,8 @@ recorder\
 reader.py           loads the files and rebuilds order books; does not depend on the recorder
 gui.pyw             the window (tkinter)
 gui_i18n.py         its texts in English and Russian
+autostart.py        the "Resume after reboot" box
+resume.pyw          what Windows runs at logon if the box is ticked
 recorded_time.py    the total recorded time shown in the window
 run.bat             opens the window without a console
 tests\              tests and the simulated exchange they run against
@@ -199,7 +209,7 @@ ruff check .
 pytest
 ```
 
-The suite runs in under a minute and needs neither a network nor recorded data: the real recorder runs against simulated exchanges on
+The suite runs in about a minute and needs neither a network nor recorded data: the real recorder runs against simulated exchanges on
 virtual time. The simulator keeps its own order books, so a recording can be compared with what the exchange really had. The same
 commands run in GitHub Actions on Windows with Python 3.11.
 
@@ -208,10 +218,11 @@ commands run in GitHub Actions on Windows with Python 3.11.
 - **Completeness depends on your connection.** Gaps are detected and marked, not prevented, and exchanges do not backfill them. In an
   early session of about 5 hours with 80 pairs on a home connection there were 32 disconnects, which left 320 marked gaps; on
   average 1.8% of the time was missing per pair.
-- **The recorder and the window run on Windows only** (`msvcrt` file lock, `ctypes.windll`, `os.startfile`). `reader.py` is portable.
-- **There is no automatic restart** after a crash or a reboot. After a crash the window shows where the report is
-  (`data\_state\crash.txt`), with a button to open it. If you need a restart, create a task in Windows Task Scheduler that runs
-  `python -m recorder` in the project folder at logon; if a recorder is already running, the second one sees the lock and exits.
+- **The recorder and the window run on Windows only** (`msvcrt` file lock, `ctypes.windll`, `winreg`, `os.startfile`). `reader.py` is portable.
+- **An automatic restart does not fill the gap.** The recorder is started again only when its process has ended, not when it hangs: then the
+  window says that it is not responding. After a reboot nothing is recorded until you log on, and only if "Resume after reboot" is ticked and
+  the entry is not switched off among the startup apps of the Task Manager. While the recorder is down after a crash, the window shows where
+  the report is (`data\_state\crash.txt`), with a button to open it; afterwards it is `crash_<UTC time>.txt` in the same folder.
 - **A hard kill or a power cut** loses up to about a minute of the Parquet streams, and up to 10 minutes for pairs whose late connection
   was being replaced at that moment. Liquidations are written every second.
 - **Disk space:** roughly 4 GB per day for 80 pairs, measured on a quiet day; expect two to three times as much on a busy one. The window

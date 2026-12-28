@@ -2,6 +2,6 @@
 numpy==2.4.6            # recorder: exact conversion of exchange numbers
 pyarrow==21.0.0         # recorder, reader.py: Parquet
 websockets==16.0        # recorder: exchange streams
-psutil==7.2.2           # recorder, gui.pyw: process priority and identity
+psutil==7.2.2           # recorder, gui.pyw: process identity
 pandas==3.0.5           # reader.py
 pillow==13.0.0          # gui.pyw: drawing of buttons and panels

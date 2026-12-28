@@ -100,3 +100,4 @@ class ExitCode(IntEnum):
     USAGE = 2                                           # bad command line (argparse)
     ALREADY_RUNNING = 3                                 # another recorder is writing to the same data folder
     INCOMPLETE = 4                                      # stopped, but some data never reached the disk: State.ERROR
+    NO_LIBRARY = 5                                      # a library from requirements.txt is not installed

@@ -127,12 +127,12 @@ def test_crash_leaves_a_report_and_its_exit_code(tmp_path):
     assert "ZeroDivisionError" in err
 
 
-def test_reports_of_the_latest_five_crashes_are_kept(tmp_path):
+def test_reports_of_the_latest_twenty_crashes_are_kept(tmp_path):
     cli.set_crash_aside(tmp_path)                       # nothing to do and nothing to complain about
-    for i in range(7):
+    for i in range(22):
         (tmp_path / "crash.txt").write_text(f"crash {i}")
         os.utime(tmp_path / "crash.txt", (1_767_225_595 + i, 1_767_225_595 + i))
         cli.set_crash_aside(tmp_path)
-    assert {p.name: p.read_text() for p in tmp_path.iterdir()} == {
-        "crash_20251231T235957.txt": "crash 2", "crash_20251231T235958.txt": "crash 3", "crash_20251231T235959.txt": "crash 4",
-        "crash_20260101T000000.txt": "crash 5", "crash_20260101T000001.txt": "crash 6"}
+    kept = {p.name: p.read_text() for p in tmp_path.iterdir()}
+    assert [kept[name] for name in sorted(kept)] == [f"crash {i}" for i in range(2, 22)]
+    assert (min(kept), max(kept)) == ("crash_20251231T235957.txt", "crash_20260101T000016.txt")

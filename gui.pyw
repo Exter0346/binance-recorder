@@ -1,7 +1,7 @@
 """The recorder window: the Start/Stop button and the state of the recording.
 
-The recording itself is a separate process, `python -m recorder`, so the window can be closed and opened at any time. The two
-talk through the files in data/_state, see docs/STATUS.md. All texts are in gui_i18n.py.
+The recording itself is a separate process, `python -m recorder`, under a supervisor that starts it again if it dies, so the window can
+be closed and opened at any time. They talk through the files in data/_state, see docs/STATUS.md. All texts are in gui_i18n.py.
 """
 import ctypes
 import json
@@ -14,9 +14,11 @@ import time
 import tkinter as tk
 import traceback
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
+import autostart
 from gui_i18n import LANGUAGES, Translator, default_language
 from recorded_time import CACHE, HISTORY, Interval, Recording, earlier, minute_at, minutes, union
 from recorder.config import BYBIT, DATA_DIR, FUTURES, GB, OKX, PAIRS_DEFAULT, PAIRS_FILE, PAIRS_MAX, ROOT, SPOT, STOP_FREE_GB, WARN_FREE_GB
@@ -25,6 +27,7 @@ STATE = DATA_DIR / "_state"
 CRASH = STATE / "crash.txt"                 # traceback of the recorder
 ERRORS = STATE / "gui_error.txt"            # tracebacks of this window
 SETTINGS = STATE / "gui.json"
+WANTED = STATE / "wanted.json"              # while it exists, the supervisor starts the recorder again
 SILENT_S = 30                               # no news from the recorder for this long: say so
 HUNG_S = 60                                 # the same while it is stopping: offer to terminate it
 STOP_ANSWER_S = 30                          # it normally reacts to Stop within two seconds
@@ -85,16 +88,20 @@ ENDING = (State.STOPPING, State.STOPPED, State.DISK, State.ERROR)      # what a 
 
 
 # ---------------------------------------------------------------------------------------------------- state of the recorder
-def recorder_running() -> bool:
-    """The recorder keeps the first byte of the lock file locked, so others cannot read it. Once the process is gone they can."""
+def locked(name: str) -> bool:
+    """A process keeps the first byte of its lock file locked, so others cannot read it. Once the process is gone they can."""
     try:
-        with open(STATE / "lock", "rb") as f:
+        with open(STATE / name, "rb") as f:
             f.read(1)
         return False
     except FileNotFoundError:
         return False
     except PermissionError:
         return True
+
+
+def recorder_running() -> bool:
+    return locked("lock")
 
 
 def parse_status(text: bytes) -> dict | None:
@@ -104,6 +111,14 @@ def parse_status(text: bytes) -> dict | None:
     except ValueError:
         return None
     return status if isinstance(status, dict) and status.get("format") == STATUS_FORMAT else None
+
+
+def read_restart() -> dict | None:
+    """What the supervisor says while the recorder is down and about to be started again."""
+    try:
+        return json.loads((STATE / "restart.json").read_bytes())
+    except (OSError, ValueError):           # usually: the recorder is at work
+        return None
 
 
 def crash_time() -> float | None:
@@ -119,7 +134,8 @@ class Watcher(threading.Thread):
     def __init__(self, window: int):
         super().__init__(daemon=True)
         self.window = window
-        self.running = False
+        self.running = False                # the recorder or its supervisor
+        self.restart: dict | None = None    # the recorder has died, and the status is still the one it has left
         self.status: dict | None = None
         self.when: datetime | None = None   # when the status was written
         self.free: int | None = None
@@ -129,7 +145,9 @@ class Watcher(threading.Thread):
         self.look()
 
     def look(self) -> None:
-        running = recorder_running()        # first of all: if the process is gone by now, the status on disk is final
+        supervised = locked("supervisor.lock")
+        running = supervised or recorder_running()      # first of all: if the process is gone by now, the status on disk is final
+        restart = read_restart() if supervised else None
         try:
             status = parse_status((STATE / "status.json").read_bytes())
             self.when = datetime.fromtimestamp((STATE / "status.json").stat().st_mtime)
@@ -138,11 +156,11 @@ class Watcher(threading.Thread):
             status, foreign = None, False
         except OSError:                     # the file is just being replaced
             return
-        if (status or {}).get("seq") != (self.status or {}).get("seq"):
+        if restart or (status or {}).get("seq") != (self.status or {}).get("seq"):
             self.changed = time.monotonic()
         self.free = shutil.disk_usage(ROOT).free
         self.crash = None if foreign else crash_time()      # the report next to a foreign status is not ours either
-        self.status, self.running = status, running
+        self.status, self.running, self.restart = status, running, restart
 
     def silent(self) -> float:
         return time.monotonic() - self.changed
@@ -393,6 +411,13 @@ class App:
         entry.bind("<FocusOut>", lambda e: self.put(cell, image=self.image(48, 32, PANEL, LINE)))
         Button(self, row, 32, 32, "−", lambda: self.step(-1), font=15).pack(side="right")
         self.count_label.pack(side="left", fill="x", expand=True)
+        row = tk.Frame(box, bg=BG)
+        row.pack(fill="x", pady=(px(12), 0))
+        self.resume = Button(self, row, 20, 20, "", self.toggle_resume, font=12)
+        self.resume.pack(side="left", padx=(0, px(8)))
+        caption = self.label(row, fg=SOFT, text=tr("resume"), cursor="hand2")
+        caption.pack(side="left")
+        caption.bind("<Button-1>", lambda e: self.resume.invoke())
 
         tk.Frame(box, bg=LINE, height=max(1, px(1))).pack(fill="x", pady=(px(16), px(8)))
         foot = tk.Frame(box, bg=BG)
@@ -432,7 +457,8 @@ class App:
     def crashed(self) -> bool:
         """Whether crash.txt belongs to the latest launch: a recorder that could not even start leaves an older one as it was."""
         w = self.watcher
-        return not w.running and w.crash is not None and w.crash > max(self.launched, (w.status or {}).get("started", 0))
+        gone = not w.running or w.restart
+        return bool(gone and w.crash is not None and w.crash > max(self.launched, (w.status or {}).get("started", 0)))
 
     def view(self) -> tuple[str, str, str, str]:
         """-> (kind, title, color, hint). The kind says what the big button does: on - Stop, off - Start, hung - terminate the
@@ -465,8 +491,11 @@ class App:
     def view_running(self, st: dict | None) -> tuple[str, str, str, str]:
         w, tr = self.watcher, self.tr
         state = st["state"] if st else None
-        if self.stop_since is not None or state in ENDING:
+        if self.stop_since is not None or state in ENDING and not w.restart:
             return self.view_stopping(state)
+        if w.restart:
+            return "on", tr("restarting"), AMBER, tr("restarting_hint", code=w.restart["exit_code"], attempt=w.restart["attempt"],
+                                                     seconds=max(1, round(w.restart["next_ms"] / 1000 - time.time())))
         if w.silent() > SILENT_S:
             return "on", tr("silent"), RED, tr("silent_hint", seconds=int(w.silent()))
         if not st:
@@ -556,11 +585,12 @@ class App:
         text, colors = {"on": (self.tr("stop"), STOP), "off": (self.tr("start"), START), "wait": (title, QUIET),
                         "hung": (self.tr("force_stop"), STOP)}[kind]
         self.button.set(text, colors, kind != "wait")
+        self.resume.set("✓" if autostart.enabled() else "", QUIET)
         self.show_values()
 
     def show_values(self) -> None:
         w, tr, st = self.watcher, self.tr, self.watcher.status or {}
-        live = w.running and st.get("state") in (State.RECORDING, State.STOPPING) and self.current() is not None
+        live = w.running and not w.restart and st.get("state") in (State.RECORDING, State.STOPPING) and self.current() is not None
         same_day = w.running or st.get("day") == time.strftime("%Y-%m-%d", time.gmtime())
         v = dict.fromkeys(self.tiles, ("—", ""))
         clock, breaks, last = tr("data_path", path=DATA_DIR), "", ""
@@ -646,8 +676,8 @@ class App:
         self.previous = (self.watcher.status or {}).get("run_id")
         self.launched = time.time()
         self.watcher.changed = time.monotonic()     # its silence counts from now
-        self.process = subprocess.Popen([str(Path(sys.executable).with_name("pythonw.exe")), "-m", "recorder", n], cwd=ROOT,
-                                        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+        self.process = subprocess.Popen([str(Path(sys.executable).with_name("pythonw.exe")), "-m", "recorder", "--supervise", n],
+                                        cwd=ROOT, creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
 
     def stop(self) -> None:
         self.stop_since = time.monotonic()
@@ -656,13 +686,15 @@ class App:
         """Pass the Stop command on. Repeated with every refresh until it works out: a recorder that is only starting has no run_id
         to address it by yet, and the disk may refuse the file."""
         st = self.current()
-        if not st or self.stop_sent == st["run_id"]:
-            return
         try:
-            (STATE / "stop").write_text(st["run_id"], encoding="utf-8")
-            self.stop_sent, self.stop_error = st["run_id"], ""
+            if st and self.stop_sent != st["run_id"]:
+                (STATE / "stop").write_text(st["run_id"], encoding="utf-8")
+                self.stop_sent = st["run_id"]
+            self.stop_error = ""
         except OSError as e:
             self.stop_error = e.strerror or str(e)
+        with suppress(OSError):                     # busy: the next refresh tries again, and the stop file tells the supervisor the same
+            WANTED.unlink(missing_ok=True)
 
     def ask_kill(self) -> None:
         tr = self.tr
@@ -674,6 +706,9 @@ class App:
         if self.kind != "hung":             # it came back to life while the question was being read
             return
         st = self.current()
+        if self.stop_since is None:         # it was stopping by itself: it must not be started again either
+            self.stop()
+        self.send_stop()
         try:
             if st:
                 p = psutil.Process(st["pid"])
@@ -681,14 +716,24 @@ class App:
                     p.kill()                # compares the creation time once more by itself
                     self.message = "killed", {}
                     return
-            elif self.process:              # started here and has not reported yet: there is no doubt which process it is
-                self.process.kill()
+            elif self.process:              # started here and has not reported yet: there is no doubt which processes these are
+                supervisor = psutil.Process(self.process.pid)
+                for p in [supervisor, *supervisor.children(recursive=True)]:
+                    with suppress(psutil.NoSuchProcess):
+                        p.kill()
                 self.process, self.message = None, ("killed", {})
                 return
         except psutil.Error:
             pass
         tr = self.tr
         self.ask(tr("kill_failed_title"), tr("kill_failed_text"), ((tr("ok"), None, QUIET),))
+
+    def toggle_resume(self) -> None:
+        on = not autostart.enabled()
+        if on and not (locked("supervisor.lock") or recorder_running()):
+            WANTED.unlink(missing_ok=True)      # of a recording cut off long ago: the box is about the next ones
+        autostart.enable(on)
+        self.refresh()
 
     def open_data(self) -> None:
         DATA_DIR.mkdir(exist_ok=True)

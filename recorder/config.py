@@ -71,6 +71,10 @@ REJECTS_MAX = 20            # this many bad topics in a row are fixed on the fly
 BAN_S = 3600                # a rejected topic is tried again in an hour
 SAME_PRICE = 0.03           # a Binance pair and a foreign contract are the same coin if name and price agree (this closely)
 
+# ------------------------------------------------------------------------------------------------ supervisor
+RESTART_MIN_S, RESTART_MAX_S = 5, 60    # pause before the recorder is started again: twice as long each time, up to the maximum
+RESTART_RESET_S = 600       # it has worked for this long: the next pause is the shortest one again
+
 # ------------------------------------------------------------------------------------------------ disk
 EVENTS_MAX = 1000           # identical events per hour from an additional source (unparsed messages: from any); the rest are only counted
 FLUSH_S = 5                 # every 5 s events become compact tables; a file is written once a minute

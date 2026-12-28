@@ -370,6 +370,7 @@ ones. Spot ↔ futures: `PEPEUSDT` (spot) = `1000PEPEUSDT` (futures); the future
 | `kind` | What happened | Effect on the data |
 |---|---|---|
 | `START`, `STOP` | recording started (list of pairs) and ended (reason). No `STOP` means the program was cut off | no data before `START` or after `STOP` |
+| `RESTART` | the recorder had died and its supervisor started it again; written before `START`. `detail`: the exit code of the run that died and when that was (PC clock), which attempt in a row this is, from the second one on also the exit code and the time of the first death in the row, and the name of the crash report in `_state`, if there is one. Deaths are in a row if no run between them lasted 10 minutes. A run that lasted less than about a minute leaves neither a `RESTART` of its own nor any Parquet data | a gap up to `START`. It begins up to about a minute (see "Abnormal termination" in [§13](#13-what-the-data-does-not-contain)) before the death or, from the second attempt on, before the **first** death in the row; runs in between that have left a `START` of their own were recording |
 | `SPOT_PAIRS` | which pairs are recorded from spot and which do not exist there | |
 | `CONN_CONNECTED` | connection established | |
 | `CONN_DISCONNECTED` | connection lost, with the reason | a gap until this connection's next `CONN_CONNECTED`; it may have started earlier, see "Gaps" in [§13](#13-what-the-data-does-not-contain) |

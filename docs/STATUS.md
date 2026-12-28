@@ -1,9 +1,9 @@
 # Recorder control and status contract
 
 The recorder is a separate process without a user interface. Any program (the bundled window, a script, a service
-wrapper) starts it, watches it and stops it through the files described here. The recorder never writes display text into
-`status.json`: it writes **codes with parameters**, and whoever shows them turns a code into words. The codes are string
-enums in [`recorder/codes.py`](../recorder/codes.py); that module and `recorder/config.py` use the standard library only, so
+wrapper) starts it, on its own or under a [supervisor](#supervisor) that starts it again if it dies, watches it and stops
+it through the files described here. The recorder never writes display text into `status.json`: it writes **codes with
+parameters**, and whoever shows them turns a code into words. The codes are string enums in [`recorder/codes.py`](../recorder/codes.py); that module and `recorder/config.py` use the standard library only, so
 importing them does not load pyarrow or websockets.
 
 Every code is unique across all groups below, so a single flat translation table is enough.
@@ -11,12 +11,13 @@ Every code is unique across all groups below, so a single flat translation table
 ## 1. Starting
 
 ```
-python -m recorder [count] [--data-dir DIR]
+python -m recorder [count] [--data-dir DIR] [--supervise]
 ```
 
 * Run it from the project root (the folder that contains the `recorder` package).
 * `count`: how many pairs to record, 1 to 150, default 80 (`config.PAIRS_DEFAULT`, `config.PAIRS_MAX`).
 * `--data-dir`: default `data` in the project root (`config.DATA_DIR`).
+* `--supervise`: start the recorder again whenever it dies, see [Supervisor](#supervisor).
 * With a console it logs to stderr. Under `pythonw.exe` it is silent.
 * To let it outlive its parent on Windows: `pythonw.exe` with
   `creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` and `cwd` set to the project root.
@@ -28,23 +29,47 @@ python -m recorder [count] [--data-dir DIR]
 | Code | Name | Meaning |
 |---|---|---|
 | 0 | `OK` | stopped on request, by Ctrl+C or for lack of disk space; everything received is on disk |
-| 1 | `CRASH` | unexpected exception, or the program could not start at all (for example, a library is missing) |
+| 1 | `CRASH` | unexpected exception, or the program could not start at all |
 | 2 | `USAGE` | bad command line |
 | 3 | `ALREADY_RUNNING` | another recorder is writing to the same data folder; the running one is not affected |
 | 4 | `INCOMPLETE` | stopped, but part of the data could not be written to disk; `state` is `error` |
+| 5 | `NO_LIBRARY` | a library from `requirements.txt` is not installed |
 
 If the process is gone and `status.json` of this run has `state` `disk` or `error`, show that state rather than the exit code: such
 a run may end within seconds of its start.
+
+### Supervisor
+
+`python -m recorder --supervise` takes the same arguments, runs the recorder as a child process and starts it again when it dies: after 5 s,
+then after 10, 20, 40 and 60 s, and then every 60 s for as long as it takes. After a run of 10 minutes or more the next pause is 5 s again
+(`config.RESTART_*`). The journal of the new run begins with a `RESTART` event, which also tells when the first death in a row was.
+
+* The recorder is not started again if it has stopped by itself, that is, with exit code 0 or 4 and a final `state` (`stopped`, `disk`,
+  `error`) on disk; if its exit code is 2, 3 (and the folder is still taken) or 5, because it would only fail again; or if it was asked to
+  stop. An exit code of 0 without a final `state` counts as a death: Windows may end a process like that when it shuts down.
+* The supervisor then ends too, with the exit code of the recorder; 0 if it was asked to stop while the recorder was down.
+* A second supervisor, or one for a folder where a recorder is already running on its own, ends at once with 3 and touches nothing.
+* While recording is wanted there is `wanted.json`. After a power cut or a reboot it is still there, and `resume.pyw` starts a supervisor with
+  the `count` it holds. `resume.pyw` does nothing without this file, if a recording is running, or if the last run in `status.json` has a
+  final `state` or a `stop` file of its own. It looks only at the default data folder.
+* After exit code 5 `wanted.json` stays: once the library is installed, the next `resume.pyw` goes on.
+* The "Resume after reboot" box of the window makes Windows run `resume.pyw` at logon: a value `BinanceRecorder-<checksum of the path>` in
+  `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. The box is ticked if the value is the command the window would write.
+  Ticking it while nothing is running removes a `wanted.json` left over from a recording that was cut off.
+* If the supervisor itself is killed, the recorder goes on alone, and nobody starts it again until the next `resume.pyw` or start.
 
 ## 2. Files in `<data>/_state`
 
 | File | Written by | Purpose |
 |---|---|---|
 | `lock` | recorder | its first byte is locked while the process lives; Windows releases the lock however the process ends |
+| `supervisor.lock` | supervisor | the same for the supervisor |
+| `wanted.json` | supervisor | recording is wanted: `{"count": 80}`. Removed by whoever stops the recording, and by the supervisor when it ends by itself (except with exit code 5) |
+| `restart.json` | supervisor | the recorder is down and will be started again: `{"exit_code": 1, "attempt": 2, "next_ms": 1798389000000}`, the last one being the time of the next start (Unix ms). The recorder removes it when it starts |
 | `status.json` | recorder | the state, rewritten once a second (atomically, through `status.tmp`) |
 | `stop` | the controlling program | request to stop |
 | `crash.txt` | recorder | traceback of an unexpected exception in the latest run |
-| `crash_<UTC time>.txt` | recorder | tracebacks of earlier runs, the latest five |
+| `crash_<UTC time>.txt` | recorder | tracebacks of earlier runs, the latest 20 |
 | `gui.json` | the bundled window | the language chosen in it: `{"language": "en"}` or `"ru"` |
 | `gui_error.txt` | the bundled window | tracebacks of unexpected errors of the window itself, appended |
 | `recorded_history.json` | `recorded_time.py import` | the time covered by earlier recordings kept elsewhere, see "Total recorded time" below |
@@ -54,9 +79,11 @@ The recorder neither reads nor deletes the files of the window.
 
 **Is it running?** Open `lock` for reading and read one byte. `PermissionError` means that it is running; if the byte can be read or the
 file does not exist, it is not. Check this *before* reading `status.json`: if the process is gone by then, the status on disk is final.
+`supervisor.lock` tells the same about the supervisor. If it is locked, the recording goes on even while the recorder itself is down: then
+there is a `restart.json`, and `status.json` is what the dead run has left. Without a locked `supervisor.lock` ignore `restart.json`.
 
-**Status.** At a start the recorder deletes the `status.json` and `stop` left by the previous run, so for about a second there is no
-status. Reading may collide with the file being replaced: on `OSError` keep the previous status and try again. If the file is not JSON (a
+**Status.** At a start the recorder deletes the `status.json`, `stop` and `restart.json` left by the previous run, so for about a second there
+is no status. Reading may collide with the file being replaced: on `OSError` keep the previous status and try again. If the file is not JSON (a
 power cut can damage it) or has another `format` or none (another version left it), act as if there were no status.
 `seq` changes with every write. If the process runs but `seq` has not changed for 30 s, the recorder does not respond.
 
@@ -65,6 +92,11 @@ power cut can damage it) or has another `format` or none (another version left i
 different `run_id` is ignored, so a late request cannot stop the next run. In a console Ctrl+C does the same; Ctrl+Break ends the
 process at once and loses the current minute.
 
+Under a supervisor remove `wanted.json` as well: from then on the recorder is not started again, however it ends, and a supervisor that is
+waiting to start it ends within a second. A `stop` with the `run_id` in `status.json`, even if that run is dead, has the same effect; without a
+status `wanted.json` is the only way. If the recorder was being started at that very moment, it comes up with a new `run_id`: write that one
+into `stop` too.
+
 **Crash.** After an unexpected exception there is a `crash.txt`, the exit code is 1, and `status.json` still shows
 `starting`, `recording` or `stopping` although `lock` is free; if it happened within about a second of the start, there is no
 `status.json`. A power cut looks the same, but leaves no `crash.txt`. At the next start the recorder renames `crash.txt` to
@@ -72,7 +104,8 @@ process at once and loses the current minute.
 process that failed before taking the lock (a missing library) leaves an older `crash.txt` as it was.
 
 **Killing a hung process.** Windows reuses process ids. Before killing `pid`, check that the creation time of that process equals `started`
-(`psutil.Process(pid).create_time()`) and that its command line contains the arguments `-m` and `recorder`.
+(`psutil.Process(pid).create_time()`) and that its command line contains the arguments `-m` and `recorder`. Under a supervisor remove
+`wanted.json` first, or it will start the recorder again.
 
 **Total recorded time.** The window shows how many minutes are covered by order books of Binance futures: in this folder, in
 `recorded_history.json`, and the current minute while data is coming in. A minute found in several places counts once. The files in

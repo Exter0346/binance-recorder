@@ -45,7 +45,7 @@ EXTRAS = (Spot, Bybit, Okx)
 # Events worth a line on the console; all of them go to data/events anyway
 LOG_LEVELS = {**dict.fromkeys(("START", "STOP", "SPOT_PAIRS", "CONN_CONNECTED", "CONN_ROTATED"), logging.INFO),
               **dict.fromkeys(("CONN_FAIL", "CONN_DISCONNECTED", "CONN_ROTATE_FAIL", "CONN_CLOCK_SYNC_FAIL", "GAP", "STALL", "LAG",
-                               "REST_LIMIT", "SNAP_FAIL", "OI_FAIL", "REF_FAIL", "LIQ_BUSY", "DISK_LOW"), logging.WARNING),
+                               "REST_LIMIT", "SNAP_FAIL", "OI_FAIL", "REF_FAIL", "LIQ_BUSY", "DISK_LOW", "RESTART"), logging.WARNING),
               **dict.fromkeys(("ERROR", "WRITE_ERROR", "DROPPED"), logging.ERROR)}
 
 
